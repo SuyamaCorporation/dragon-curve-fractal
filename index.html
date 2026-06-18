@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>737. ドラゴンカーブ フラクタル</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>body { font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif; }</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<header class="border-b border-slate-700 px-6 py-4">
+  <h1 class="text-2xl font-bold text-violet-400">737. ドラゴンカーブ フラクタル</h1>
+  <p class="text-sm text-slate-400">古典 paper folding fractal（Heighway dragon・公知）反復 1-16</p>
+</header>
+<main class="px-4 py-4">
+  <div class="grid grid-cols-1 lg:grid-cols-[820px_1fr] gap-4 max-w-7xl mx-auto">
+    <section class="bg-slate-800 rounded-lg p-3">
+      <canvas id="canvas" width="800" height="800" class="bg-slate-950 border border-slate-700 rounded w-full" aria-label="ドラゴンカーブ描画"></canvas>
+    </section>
+    <section class="bg-slate-800 rounded-lg p-4 space-y-4">
+      <div>
+        <label for="iter" class="block text-sm">反復段数 n: <span id="iter-val">12</span></label>
+        <input type="range" id="iter" min="1" max="16" step="1" value="12" class="w-full" aria-label="反復段数">
+        <p class="text-xs text-slate-400 mt-1">セグメント数 = 2^n（最大 65,536）</p>
+      </div>
+      <div>
+        <label for="palette" class="block text-sm">配色</label>
+        <select id="palette" class="w-full bg-slate-700 rounded p-1" aria-label="配色選択">
+          <option value="0">Violet → Pink</option>
+          <option value="1">Aqua → Teal</option>
+          <option value="2">Amber → Crimson</option>
+          <option value="3">Lime → Cyan</option>
+          <option value="4">Rainbow Full</option>
+          <option value="5">Monochrome Glow</option>
+        </select>
+      </div>
+      <div>
+        <label for="stroke" class="block text-sm">線幅: <span id="stroke-val">1.2</span> px</label>
+        <input type="range" id="stroke" min="0.3" max="3" step="0.1" value="1.2" class="w-full" aria-label="線幅">
+      </div>
+      <div>
+        <label for="rot" class="block text-sm">回転: <span id="rot-val">0</span>°</label>
+        <input type="range" id="rot" min="0" max="360" step="5" value="0" class="w-full" aria-label="回転角">
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button id="anim-btn" class="bg-violet-600 hover:bg-violet-500 px-3 py-1 rounded text-sm" aria-label="段ごとアニメ">段アニメ再生</button>
+        <button id="render-btn" class="bg-slate-600 hover:bg-slate-500 px-3 py-1 rounded text-sm" aria-label="再描画">再描画</button>
+        <button id="png-btn" class="bg-emerald-600 hover:bg-emerald-500 px-3 py-1 rounded text-sm" aria-label="PNG出力">PNG 出力</button>
+      </div>
+      <div class="bg-slate-900 p-3 rounded text-xs space-y-1">
+        <div>セグメント数 = <span id="segs" class="text-violet-300">-</span></div>
+        <div>描画時間 = <span id="time" class="text-violet-300">-</span> ms</div>
+      </div>
+      <div class="text-xs text-slate-400">
+        <p>L-system: X → X+YF+, Y → −FX−Y, axiom F X, 角度 90°</p>
+        <p>キー: ← → で反復段数</p>
+      </div>
+    </section>
+  </div>
+</main>
+<footer class="px-6 py-3 text-xs text-slate-500 border-t border-slate-700 mt-4">
+  静的 SPA・Tailwind CDN のみ・外部送信ゼロ・localStorage 永続化
+</footer>
+<script>
+'use strict';
+(() => {
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const LS_KEY = 'app737-dragon-';
+
+  const state = {
+    iter: 12, palette: 0, stroke: 1.2, rot: 0,
+    anim: false, animStep: 0
+  };
+
+  // Generate dragon curve via iterative bit-flip method
+  // Each segment has a turn direction: +1 (left) or -1 (right)
+  // For step i, look at i+1 in binary. The bit just to the left of the lowest set bit determines turn.
+  function turnAt(i) {
+    // i is 1-indexed segment number (0..2^n-2 means turn between segment i+1 and i+2)
+    const j = i + 1;
+    const k = (j & -j) << 1;
+    return (j & k) === 0 ? -1 : 1; // -1 = right (clockwise), 1 = left (CCW)
+  }
+
+  // Compute points for given iteration count
+  function dragonPoints(n) {
+    const count = 1 << n; // 2^n segments => count+1 points
+    const pts = new Float32Array((count + 1) * 2);
+    // start direction
+    let dx = 1, dy = 0;
+    let x = 0, y = 0;
+    pts[0] = 0; pts[1] = 0;
+    for (let i = 0; i < count; i++) {
+      x += dx; y += dy;
+      pts[(i+1)*2] = x;
+      pts[(i+1)*2+1] = y;
+      if (i < count - 1) {
+        const turn = turnAt(i);
+        // rotate (dx, dy) by 90 deg: turn=+1 (left/CCW): (dx,dy)->(-dy,dx); turn=-1 (right/CW): (dx,dy)->(dy,-dx)
+        if (turn === 1) {
+          const tdx = -dy, tdy = dx;
+          dx = tdx; dy = tdy;
+        } else {
+          const tdx = dy, tdy = -dx;
+          dx = tdx; dy = tdy;
+        }
+      }
+    }
+    return pts;
+  }
+
+  function bounds(pts) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < pts.length; i += 2) {
+      if (pts[i] < minX) minX = pts[i];
+      if (pts[i+1] < minY) minY = pts[i+1];
+      if (pts[i] > maxX) maxX = pts[i];
+      if (pts[i+1] > maxY) maxY = pts[i+1];
+    }
+    return { minX, minY, maxX, maxY };
+  }
+
+  function hsl(h, s, l) {
+    return `hsl(${((h%360)+360)%360}, ${s*100}%, ${l*100}%)`;
+  }
+
+  function colorAt(t, mode) {
+    if (mode === 0) return hsl(270 + t*60, 0.75, 0.55);
+    if (mode === 1) return hsl(180 + t*40, 0.7, 0.55);
+    if (mode === 2) return hsl(40 - t*40, 0.85, 0.55);
+    if (mode === 3) return hsl(90 + t*100, 0.75, 0.55);
+    if (mode === 4) return hsl(t * 360, 0.8, 0.6);
+    return hsl(220, 0.2, 0.4 + t*0.5);
+  }
+
+  function clear() {
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function render(n) {
+    const t0 = performance.now();
+    const pts = dragonPoints(n);
+    const b = bounds(pts);
+    const margin = 40;
+    const scaleX = (W - margin*2) / Math.max(1, b.maxX - b.minX);
+    const scaleY = (H - margin*2) / Math.max(1, b.maxY - b.minY);
+    const scale = Math.min(scaleX, scaleY);
+    const ox = margin - b.minX * scale + ((W - margin*2) - (b.maxX - b.minX)*scale)/2;
+    const oy = margin - b.minY * scale + ((H - margin*2) - (b.maxY - b.minY)*scale)/2;
+
+    clear();
+    const cx = W/2, cy = H/2;
+    const rot = state.rot * Math.PI / 180;
+    const cos = Math.cos(rot), sin = Math.sin(rot);
+
+    ctx.lineWidth = state.stroke;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const segCount = (pts.length / 2) - 1;
+    // Draw in chunks colored by position
+    const chunks = Math.min(200, segCount);
+    const per = Math.ceil(segCount / chunks);
+    for (let c = 0; c < chunks; c++) {
+      const start = c * per;
+      const end = Math.min(segCount, start + per);
+      if (start >= end) break;
+      const t = c / chunks;
+      ctx.strokeStyle = colorAt(t, state.palette);
+      ctx.beginPath();
+      let p0x = pts[start*2] * scale + ox;
+      let p0y = pts[start*2+1] * scale + oy;
+      // apply rotation around center
+      let rx = (p0x - cx)*cos - (p0y - cy)*sin + cx;
+      let ry = (p0x - cx)*sin + (p0y - cy)*cos + cy;
+      ctx.moveTo(rx, ry);
+      for (let i = start+1; i <= end; i++) {
+        const px = pts[i*2] * scale + ox;
+        const py = pts[i*2+1] * scale + oy;
+        rx = (px - cx)*cos - (py - cy)*sin + cx;
+        ry = (px - cx)*sin + (py - cy)*cos + cy;
+        ctx.lineTo(rx, ry);
+      }
+      ctx.stroke();
+    }
+
+    const t1 = performance.now();
+    document.getElementById('segs').textContent = segCount.toLocaleString();
+    document.getElementById('time').textContent = (t1 - t0).toFixed(1);
+  }
+
+  // === Controls ===
+  const iterEl = document.getElementById('iter');
+  const iterVal = document.getElementById('iter-val');
+  iterEl.addEventListener('input', () => {
+    state.iter = parseInt(iterEl.value);
+    iterVal.textContent = state.iter;
+    save();
+    if (!state.anim) render(state.iter);
+  });
+
+  const strokeEl = document.getElementById('stroke');
+  const strokeValEl = document.getElementById('stroke-val');
+  strokeEl.addEventListener('input', () => {
+    state.stroke = parseFloat(strokeEl.value);
+    strokeValEl.textContent = state.stroke.toFixed(1);
+    if (!state.anim) render(state.iter);
+  });
+
+  const rotEl = document.getElementById('rot');
+  const rotVal = document.getElementById('rot-val');
+  rotEl.addEventListener('input', () => {
+    state.rot = parseInt(rotEl.value);
+    rotVal.textContent = state.rot;
+    if (!state.anim) render(state.iter);
+  });
+
+  document.getElementById('palette').addEventListener('change', e => {
+    state.palette = parseInt(e.target.value);
+    save();
+    if (!state.anim) render(state.iter);
+  });
+
+  document.getElementById('render-btn').addEventListener('click', () => render(state.iter));
+
+  document.getElementById('anim-btn').addEventListener('click', e => {
+    if (state.anim) {
+      state.anim = false;
+      e.target.textContent = '段アニメ再生';
+      return;
+    }
+    state.anim = true;
+    state.animStep = 1;
+    e.target.textContent = 'アニメ停止';
+    runAnim(e.target);
+  });
+
+  function runAnim(btn) {
+    if (!state.anim) return;
+    render(state.animStep);
+    iterEl.value = state.animStep;
+    iterVal.textContent = state.animStep;
+    state.animStep++;
+    if (state.animStep > state.iter) {
+      state.anim = false;
+      btn.textContent = '段アニメ再生';
+      return;
+    }
+    setTimeout(() => runAnim(btn), 350);
+  }
+
+  document.getElementById('png-btn').addEventListener('click', () => {
+    const a = document.createElement('a');
+    a.download = `dragon-n${state.iter}-p${state.palette}.png`;
+    a.href = canvas.toDataURL('image/png');
+    a.click();
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight' && state.iter < 16) {
+      state.iter++; iterEl.value = state.iter; iterVal.textContent = state.iter; save(); render(state.iter);
+    } else if (e.key === 'ArrowLeft' && state.iter > 1) {
+      state.iter--; iterEl.value = state.iter; iterVal.textContent = state.iter; save(); render(state.iter);
+    }
+  });
+
+  function save() {
+    localStorage.setItem(LS_KEY + 'iter', state.iter);
+    localStorage.setItem(LS_KEY + 'palette', state.palette);
+  }
+  function load() {
+    const i = localStorage.getItem(LS_KEY + 'iter');
+    if (i !== null) { state.iter = parseInt(i); iterEl.value = state.iter; iterVal.textContent = state.iter; }
+    const p = localStorage.getItem(LS_KEY + 'palette');
+    if (p !== null) { state.palette = parseInt(p); document.getElementById('palette').value = state.palette; }
+  }
+  load();
+  render(state.iter);
+})();
+</script>
+</body>
+</html>
